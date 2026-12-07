@@ -50,6 +50,12 @@ export const HUB_API_LAYER_IDS = Object.freeze([
   'directions', // /api/route
   'osm-places', // /api/osm/features
   'local-adsb', // /api/local-receivers
+  'air-quality', // /api/air-quality
+  'news', // /api/news
+  'rail', // /api/rail
+  'shipwrecks', // /api/shipwrecks
+  'street-level', // /api/mapillary, /api/map
+  'wildlife-sightings', // /api/inaturalist, /api/acartia
 ]);
 
 const HUB_API_LAYERS = new Set(HUB_API_LAYER_IDS);

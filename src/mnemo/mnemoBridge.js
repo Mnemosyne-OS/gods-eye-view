@@ -825,8 +825,11 @@ function mountMnemoHudOverlay() {
         calc(1rem + var(--credit-line-height, 28px) + 6px)
       ) !important;
     }
-    html[data-gev-voice='off'] #gev-voice-control {
-      display: none !important;
+    /* The voice control draws the glass under GEV's Omnibar: keep it and
+       hide only what it holds (mic, chat, their panels and trays). */
+    html[data-gev-voice='off'] #gev-voice-control > * {
+      visibility: hidden !important;
+      pointer-events: none !important;
     }
     #mnemo-argus-modal-backdrop {
       position: fixed;
