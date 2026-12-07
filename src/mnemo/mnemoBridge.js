@@ -816,10 +816,14 @@ function mountMnemoHudOverlay() {
       background: rgba(16, 185, 129, 0.14);
       border: 1px solid rgba(16, 185, 129, 0.35);
     }
-    /* GEV's own dock (location, visual presets) sits on the same bottom
-       line: lift it above this bar instead of hiding it under. */
-    #command-dock {
-      bottom: 72px !important;
+    /* GEV's bottom stack (World Timeline, command dock, Omnibar) starts from
+       --omnibar-credits-clear (omnibar-dock.css): start it above this bar
+       (14px + 48px) instead of under it. The plain dock already sits at 74px. */
+    body {
+      --omnibar-credits-clear: max(
+        66px,
+        calc(1rem + var(--credit-line-height, 28px) + 6px)
+      ) !important;
     }
     html[data-gev-voice='off'] #gev-voice-control {
       display: none !important;
