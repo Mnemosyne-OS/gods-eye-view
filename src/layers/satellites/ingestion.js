@@ -1,8 +1,13 @@
-import { twoline2satrec } from 'satellite.js';
 import { msg } from '../../i18n/index.js';
 import { fromDegrees } from '../../geo/ellipsoid.js';
-import { noradIdFromSatnum, tleLineLaunchYear } from '../../sources/tle.js';
-import { CATALOG_GROUPS, ISS_NORAD, POINT_STYLES } from './policy.js';
+import { noradIdFromSatnum } from '../../sources/tle.js';
+import {
+  elementsCatalogNumber,
+  elementsCosparId,
+  elementsLaunchYear,
+  satrecFromElements,
+} from '../../sources/orbitalElements.js';
+import { CATALOG_GROUPS, ISS_NORAD } from './policy.js';
 import { classifySatellite, parseSatcatCsv } from './classes.js';
 import { matchImagingSensor } from './sensors.js';
 
@@ -19,6 +24,25 @@ export const SATCAT_WAIT_MS = 3000;
  * five-minute TLE update does not read all eleven groups each time.
  */
 export const SATCAT_KEEP_MS = 6 * 60 * 60 * 1000;
+
+/** The groups CelesTrak SATCAT has records for. */
+const SATCAT_GROUPS = CATALOG_GROUPS.filter((group) => group.satcat !== false);
+
+/**
+ * The status line's text when an update leaves groups out, or null: CelesTrak
+ * groups first (the bulk of the catalog), else the amateur observers' feed.
+ * English data; the panel translates it through FEED_ERROR_PATTERNS
+ * (ui/statusText.js).
+ */
+export function groupOutageText(failed) {
+  const celestrak = failed.filter((group) => group.source == null);
+  // i18n-ignore: English data; the panel shows it through FEED_ERROR_PATTERNS (ui/statusText.js)
+  if (celestrak.length)
+    return `${celestrak.length} CelesTrak group${celestrak.length === 1 ? '' : 's'} unavailable`;
+  const other = failed.find((group) => group.source);
+  // i18n-ignore: English data, as above
+  return other ? `${other.source} feed unavailable` : null;
+}
 
 export function createIngestion({
   state: layerState,
@@ -62,8 +86,9 @@ export function createIngestion({
   }
 
   /**
-   * CelesTrak SATCAT for every core group: type and status, which refine the
-   * classes. A group whose read failed gives null.
+   * CelesTrak SATCAT for every catalog group that has it (not `classified`):
+   * type and status, which refine the classes. A group whose read failed
+   * gives null.
    * @returns {Promise<Array<{records: Map, stale: boolean}|null>>}
    */
   function _readSatcat(signal) {
@@ -75,7 +100,7 @@ export function createIngestion({
     )
       return Promise.resolve([]);
     return Promise.all(
-      CATALOG_GROUPS.map((groupDef) =>
+      SATCAT_GROUPS.map((groupDef) =>
         source
           .readSatcat(groupDef.path, { signal })
           .then((res) =>
@@ -239,7 +264,8 @@ export function createIngestion({
             })
             .catch(() => {});
 
-        const failed = results.filter((r) => !r.ok).map((r) => r.path);
+        const failedGroups = results.filter((r) => !r.ok);
+        const failed = failedGroups.map((r) => r.path);
         if (failed.length > 0) {
           console.warn(
             `[Data:Satellites] Groups failed or empty: ${failed.join(', ')}`,
@@ -249,11 +275,14 @@ export function createIngestion({
           `[Data:Satellites] Loaded ${results.map((r) => `${r.tag}:${r.entries.length}`).join(' ')}`,
         );
 
-        // CelesTrak outage guard (H3): if EVERY group failed, bail BEFORE clearing.
-        // Wiping the collection + catalog here would blank every satellite while
-        // the chip still read "just now". Keep the existing (stale) catalog on
-        // screen and surface the outage instead — do NOT stamp _lastUpdate.
-        if (results.every((r) => !r.ok)) {
+        // CelesTrak outage guard: if EVERY group failed, bail BEFORE clearing.
+        // Wiping the collection + catalog here would blank every satellite
+        // while the chip still read "just now". Keep the existing (stale)
+        // catalog on screen and surface the outage instead — do NOT stamp
+        // _lastUpdate.
+        // The amateur observers' group alone is not a catalog: CelesTrak's
+        // groups decide.
+        if (results.every((r) => !r.ok || r.source)) {
           // English data (stats reach the voice tools); the panel translates it.
           layerState._lastError = msg('CelesTrak unreachable');
           console.warn(
@@ -266,10 +295,7 @@ export function createIngestion({
         // At least one group loaded — proceed with a fresh rebuild, but keep the
         // partial outage visible at the layer control instead of presenting the
         // reduced catalog as a fully healthy refresh.
-        // i18n-ignore: English data; the panel shows it through FEED_ERROR_PATTERNS (ui/statusText.js)
-        layerState._lastError = failed.length
-          ? `${failed.length} CelesTrak group${failed.length === 1 ? '' : 's'} unavailable`
-          : null;
+        layerState._lastError = groupOutageText(failedGroups);
 
         // Clear existing
         parts.rendering._clearPoints();
@@ -290,20 +316,23 @@ export function createIngestion({
 
         const now = new Date(layerState.now());
 
-        // Process all TLE entries in CATALOG_GROUPS order
+        // Process all element sets in CATALOG_GROUPS order
         const allEntries = [];
         for (const r of results) {
           for (const e of r.entries)
-            allEntries.push({ ...e, group: r.tag, stale: r.stale });
+            allEntries.push({
+              ...e,
+              group: r.tag,
+              stale: r.stale,
+              source: r.source,
+            });
         }
 
-        // Every group each TLE came in, keyed by its catalog-number column:
+        // Every group each element set came in, keyed by its catalog number:
         // the shown tag is the first, but classification reads them all.
         const groupsByNumber = new Map();
         for (const entry of allEntries) {
-          const number = String(entry.line1 || '')
-            .slice(2, 7)
-            .trim();
+          const number = elementsCatalogNumber(entry);
           const groups = groupsByNumber.get(number);
           if (!groups) groupsByNumber.set(number, [entry.group]);
           else if (!groups.includes(entry.group)) groups.push(entry.group);
@@ -314,7 +343,7 @@ export function createIngestion({
         let coreStale = false;
 
         for (const entry of allEntries) {
-          const satrec = twoline2satrec(entry.line1, entry.line2);
+          const satrec = satrecFromElements(entry);
           if (!satrec || satrec.error !== 0) continue;
 
           const noradId = noradIdFromSatnum(satrec.satnum);
@@ -322,14 +351,18 @@ export function createIngestion({
           seen.add(noradId);
 
           // Store in catalog
-          const launchYear = tleLineLaunchYear(entry.line1);
+          const launchYear = elementsLaunchYear(entry);
           const ucs = layerState._ucs?.get(noradId) || null;
           const satcat = layerState._satcat.get(noradId) || null;
-          const groups = groupsByNumber.get(
-            String(entry.line1 || '')
-              .slice(2, 7)
-              .trim(),
-          ) || [entry.group];
+          // The amateur observers' group says something only of the
+          // satellites it alone carries: where a CelesTrak set won, its
+          // CelesTrak groups classify it (`classified` would make a
+          // geostationary comsat imaging).
+          const groups = (
+            groupsByNumber.get(elementsCatalogNumber(entry)) || [entry.group]
+          ).filter(
+            (group) => group !== 'classified' || entry.group === 'classified',
+          );
           layerState._catalog.set(noradId, {
             name: entry.name,
             satrec,
@@ -337,8 +370,10 @@ export function createIngestion({
             groups,
             // satellite.js does not keep the designator the year match reads.
             launchYear,
+            // TLE lines only for a cache written before the switch to OMM.
             line1: entry.line1,
             line2: entry.line2,
+            cosparId: elementsCosparId(entry),
             satelliteClass: classifySatellite({
               noradId,
               name: entry.name,
@@ -348,6 +383,8 @@ export function createIngestion({
               satcat,
               launchYear,
             }),
+            // Who the elements come from, where it is not CelesTrak.
+            ...(entry.source ? { source: entry.source } : {}),
             ucs,
             satcat,
             sensor: matchImagingSensor(layerState._sensors, {
@@ -372,13 +409,11 @@ export function createIngestion({
           );
         }
 
-        // Show ISS orbital path by default
-        if (layerState._catalog.has(ISS_NORAD)) {
-          parts.rendering._showOrbitPath(ISS_NORAD, POINT_STYLES.iss.color);
-          parts.controls._syncIssOrbit();
-
-          parts.labels._syncIssOverlay();
-        }
+        if (layerState._catalog.has(ISS_NORAD)) parts.labels._syncIssOverlay();
+        // Tracking carries on over the new catalog: the tracked satellite's
+        // dot stays hidden, its ring is drawn again, and whether it is docked
+        // is judged from the new elements.
+        parts.tracking._reconcileTrackedMarks();
 
         layerState._coreStale = coreStale;
         layerState._count = layerState._points.size;
@@ -406,6 +441,7 @@ export function createIngestion({
         // the rebuild must not block on that.
         void parts.tracking._reconcileTrackedSubjectContext();
         parts.tracking._applyPendingTrackingRestore();
+        parts.rendering?._syncSpotlight?.();
         layerState.coverageChanged();
       } catch (e) {
         if (updateSignal.aborted || e?.name === 'AbortError') {

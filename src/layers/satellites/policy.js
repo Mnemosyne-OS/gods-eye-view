@@ -108,6 +108,15 @@ export const ISS_MODEL_MIN_PX = 72;
 export const ISS_COMPANION_RADIUS_M = 5_000;
 
 /**
+ * An object judged docked stays so until it is this many companion radii
+ * from the station: elements of different epochs can swing a docked pair's
+ * distance about the radius over an orbit, which would flip STATION, LIVE
+ * and the Cockpit's mount twice an orbit. Docking still needs the radius
+ * itself.
+ */
+export const UNDOCK_RADIUS_FACTOR = 3;
+
+/**
  * Dots are moved at different moments, so with the clock sped up a docked
  * object's dot can trail the ISS's by a long way. Only objects whose dots are
  * within this distance are checked orbit against orbit (issModel.js).
@@ -118,12 +127,18 @@ export const ISS_COMPANION_COARSE_M = 3_000_000;
 export const ISS_COMPANION_SCAN_MS = 1_000;
 
 /**
- * Within this camera distance of the ISS its orbit ring is hidden. The ring is
- * drawn as ~230 km chords and turned with the Earth once a second, so up close
- * it runs metres to kilometres off the model and jumps; at the tracked view
- * (~726 km) and beyond it stays.
+ * Reference camera distance for dimming a station's orbit ring up close
+ * (`[1.4× → 0.45×]`, down to `ORBIT_CLOSE_ALPHA_FLOOR`). Ultra-fine near chords
+ * and per-frame GMST rotation keep the dimmed tether aligned with the hull.
  */
 export const ISS_ORBIT_HIDE_M = 50_000;
+
+/**
+ * Close-up orbit ring alpha multiplier relative to full ring opacity
+ * (`RING_ALPHA = 0.6`, so `1 / 3` draws at 20% opacity). Keeps tracked and
+ * station orbit rings visible as a subtle spatial tether at close range.
+ */
+export const ORBIT_CLOSE_ALPHA_FLOOR = 1 / 3;
 
 /**
  * The tracked card keeps clear of the model: its gap from the anchor is this
@@ -204,13 +219,22 @@ export const ORBIT_REBAKE_MS = 30 * 60_000;
 export const RING_ROTATION_MS = 1000;
 // re-align baked orbit rings to current GMST every 1s
 
+/** Who the `classified` group's element sets come from, as cards credit it. */
+export const AMATEUR_TRACKING_SOURCE = 'Amateur Optical Tracking (SeeSat-L)';
+
 /**
- * CelesTrak groups loaded as the core catalog, in dedupe-priority order:
- * a satellite that appears in multiple groups keeps the FIRST (most specific)
- * tag. `path` is the upstream GROUP name forwarded by the /api/celestrak
- * proxy; `tag` is the internal group key used for POINT_STYLES lookup.
+ * Groups loaded as the satellite catalog, in dedupe-priority order: a satellite
+ * that appears in multiple groups keeps the FIRST (most specific) tag. `path`
+ * is the upstream GROUP name forwarded by the /api/celestrak proxy; `tag` is
+ * the internal group key used for POINT_STYLES lookup.
  * Note: CelesTrak's GLONASS group is named 'glo-ops' (not
  * 'glonass-operational' — that name 404s upstream).
+ *
+ * `classified` is not a CelesTrak group: classified satellites CelesTrak
+ * leaves out, from amateur observers' element sets (/api/satellites/classified,
+ * server/providers/space/amateurSatellites.js). It comes last, so CelesTrak's
+ * elements win for any object both carry. It has no SATCAT records
+ * (`satcat: false`), and its satellites carry `source` for their cards.
  */
 
 export const CATALOG_GROUPS = [
@@ -227,6 +251,12 @@ export const CATALOG_GROUPS = [
   { tag: 'planet', path: 'planet' },
   { tag: 'sar', path: 'sar' },
   { tag: 'science', path: 'science' },
+  {
+    tag: 'classified',
+    path: 'classified',
+    satcat: false,
+    source: AMATEUR_TRACKING_SOURCE,
+  },
 ];
 
 // Dense-catalog mode (setParams({ catalog: 'dense' })): Starlink shell as
@@ -267,6 +297,18 @@ export const TRACK_VIEW_FROM_LEO = Object.freeze({
 export const TRACKED_ORBIT_COLOR = Object.freeze([1, 1, 0, 1]);
 
 export const HIGH_ORBIT_ALTITUDE_M = 2000000;
+
+/**
+ * Where letting go of a followed satellite takes the camera: the globe view,
+ * straight down over the satellite's ground point. The height and flight time
+ * are the zoom-to-globe preset's (`GLOBE_VIEW` in `src/locations.js`, which
+ * this layer may not import), 18,000 km, where the whole Earth fills most of
+ * the view; an eye already farther out keeps its own height.
+ */
+export const DESELECT_GLOBE_VIEW = Object.freeze({
+  heightM: 18_000_000,
+  durationS: 2.8,
+});
 
 export const TRACK_VIEW_FROM_HIGH_SCALE = 4;
 // ≈ 2900 km back for MEO/GEO

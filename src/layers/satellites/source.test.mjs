@@ -105,7 +105,7 @@ test('satellite pass prediction methods report no-tle on cold catalog and coerce
   const L2 =
     '2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537';
   const satrec = twoline2satrec(L1, L2);
-  layer._setTrackedSatelliteRefreshStateForTest({
+  layer.testing._setTrackedSatelliteRefreshStateForTest({
     noradId: 25544,
     name: 'ISS (ZARYA)',
     satrec,
@@ -136,7 +136,7 @@ test('satellite pass prediction methods report no-tle on cold catalog and coerce
   assert.equal(issResult.status, 'ok');
   assert.deepEqual(issResult, numericResult);
 
-  layer._setTrackedSatelliteRefreshStateForTest({
+  layer.testing._setTrackedSatelliteRefreshStateForTest({
     noradId: 25544,
     name: 'ISS (ZARYA)',
     satrec,
@@ -151,7 +151,7 @@ test('satellite pass prediction methods report no-tle on cold catalog and coerce
   assert.equal(layer.resolveSatelliteForPass('starlink').totalMatches, 2);
   assert.equal(layer.resolveSatelliteForPass('STARLINK ONE').noradId, 10);
   assert.equal(layer.resolveSatelliteForPass('missing').status, 'not-found');
-  layer._clearDenseCatalogStateForTest();
+  layer.testing._clearDenseCatalogStateForTest();
   assert.equal(layer.resolveSatelliteForPass('25544').status, 'not-found');
 
   // Non-existent satellite ID in populated catalog
@@ -184,4 +184,70 @@ test('a SATCAT read says when the proxy served its last copy', async () => {
   assert.equal((await source.readSatcat('visual')).stale, true);
   cache = 'HIT';
   assert.equal((await source.readSatcat('visual')).stale, false);
+});
+
+test('the classified group reads its own route and has no SATCAT', async () => {
+  const urls = [];
+  const source = createSatelliteSource({
+    fetchImpl: async (url) => {
+      urls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name) => (name === 'x-tle-cache' ? 'STALE-ERROR' : null),
+        },
+        text: async () => 'USA 224',
+      };
+    },
+  });
+  const read = await source.readGroup('classified');
+  assert.deepEqual(urls, ['/api/satellites/classified']);
+  assert.equal(read.text, 'USA 224');
+  assert.equal(read.stale, true, 'the last copy says so');
+  await assert.rejects(
+    source.readSatcat('classified'),
+    /Unknown satellite group/,
+  );
+  assert.equal(urls.length, 1, 'no SATCAT request is made for it');
+});
+
+test('a tracked classified satellite names its own source, others CelesTrak', async () => {
+  const { createTracking } = await import('./tracking.js');
+  const noop = () => {};
+  const state = {
+    _catalog: new Map([
+      [
+        37348,
+        {
+          name: 'USA 224',
+          group: 'classified',
+          satelliteClass: 'imaging',
+          source: 'Amateur Optical Tracking (SeeSat-L)',
+        },
+      ],
+      [25544, { name: 'ISS (ZARYA)', group: 'stations' }],
+    ]),
+  };
+  const tracking = createTracking({
+    state,
+    services: {
+      focus: { clearFocusTarget: noop },
+      context: {
+        clearTrackedSubjectContext: noop,
+        getContextStore: () => ({ entities: new Map() }),
+        refreshTrackedSubjectContext: noop,
+        selectTrackedSubjectContext: noop,
+      },
+      readout: { refreshTrackedReadout: noop },
+    },
+    parts: {},
+    source: {},
+  });
+  const at = { latitude: 1, longitude: 2, altitude: 500_000 };
+  assert.equal(
+    tracking._contextSubjectMetadata(37348, at).source,
+    'Amateur Optical Tracking (SeeSat-L)',
+  );
+  assert.equal(tracking._contextSubjectMetadata(25544, at).source, 'CelesTrak');
 });

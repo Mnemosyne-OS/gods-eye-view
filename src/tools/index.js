@@ -11,11 +11,7 @@ import {
 } from './queries/aviation.js';
 import { getWeatherMap, getWind } from './queries/atmosphere.js';
 import { findSubmarineCables } from './queries/cables.js';
-import {
-  getHudCaption,
-  militaryAwareness,
-  situationBrief,
-} from './queries/brief.js';
+import { militaryAwareness, situationBrief } from './queries/brief.js';
 import {
   findMilitaryInstallations,
   getCyclones,
@@ -51,6 +47,7 @@ import {
 import {
   getRecentLaunches,
   nextSatellitePass,
+  satellitePasses,
   satellitesOverhead,
 } from './queries/space.js';
 
@@ -95,6 +92,7 @@ export const coreTools = Object.freeze([
   findVessel,
   getVesselTrack,
   nextSatellitePass,
+  satellitePasses,
   satellitesOverhead,
   findCctvCameras,
   getCctvSnapshot,
@@ -121,7 +119,6 @@ export const coreTools = Object.freeze([
   getMapFeatures,
   situationBrief,
   militaryAwareness,
-  getHudCaption,
   showInGodsEyeView,
   panelRequest,
 ]);

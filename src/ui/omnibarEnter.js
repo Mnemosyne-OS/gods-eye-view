@@ -25,7 +25,10 @@
 //     need (b);
 //   - a layer row runs only when the line names that layer before any
 //     other (the row's `best`): "show flights" with Flights already on
-//     offers Flights, never Military Flights.
+//     offers Flights, never Military Flights;
+//   - a workflow row runs on "run …", or when the line names the workflow
+//     in more than one word with a place or "here" ("live cameras in
+//     Austin"; omnibarWorkflows.js).
 // Only the first row can be the default, and the pointer never makes one:
 // a hovered row is chosen by a click, and the arrow keys choose any row.
 
@@ -58,7 +61,7 @@ export function isPlaceWord(text) {
 }
 
 /** Layers whose switching on starts sound. */
-export const SOUND_LAYERS = new Set(['radio']);
+const SOUND_LAYERS = new Set(['radio']);
 /** Camera moves that only their exact label asks for (b). */
 const NAMED_ONLY = new Set(['share', 'reset', 'zoom_to_globe']);
 
@@ -119,8 +122,12 @@ export function mayRunOnEnter(item, text, parsed, context) {
     case 'place':
       // A row only for picking ("Search … anyway") never runs on Enter.
       return !item.explicit;
-    case 'count-show':
     case 'entity':
+      // A loaded item that only starts with a callsign typed (BAW42DB for
+      // "BAW42") is offered, never run.
+      return !item.loose;
+    case 'count-show':
+    case 'found':
     case 'view-ask':
     case 'sel-fly':
     case 'sel-follow':
@@ -139,6 +146,10 @@ export function mayRunOnEnter(item, text, parsed, context) {
       return Boolean(item.named);
     case 'open-draw':
       return verb;
+    case 'workflow':
+      // "run …", or a workflow named in full with a place or "here"
+      // (omnibarWorkflows.js).
+      return Boolean(item.asked);
     case 'plan':
       // A plan the whole line asked for in so many words ("hide everything
       // except flights") runs.
@@ -162,7 +173,10 @@ export function orderForEnter(items, text, parsed, context) {
   const askFirst = first?.kind === 'ask' && !String(text).includes('?');
   if (!first || (!askFirst && mayRunOnEnter(first, text, parsed, context)))
     return items;
-  const place = items.findIndex((item) => item.kind === 'place');
+  // A place row only for picking stays where it is.
+  const place = items.findIndex(
+    (item) => item.kind === 'place' && !item.explicit,
+  );
   if (place <= 0) return items;
   return [items[place], ...items.slice(0, place), ...items.slice(place + 1)];
 }

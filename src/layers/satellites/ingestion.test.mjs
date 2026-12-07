@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTleText, tleLineLaunchYear } from '../../sources/tle.js';
+import { parseOrbitalElements } from '../../sources/orbitalElements.js';
 import {
   SATCAT_KEEP_MS,
   SATCAT_WAIT_MS,
   createIngestion,
+  groupOutageText,
 } from './ingestion.js';
 import { createOrbits } from './orbits.js';
 import { createControls } from './controls.js';
@@ -46,7 +48,7 @@ function ingestionFor(catalogText, { source: sourceExtras = {} } = {}) {
   };
   const parts = {
     orbits: {
-      parseTLE: parseTleText,
+      parseTLE: parseOrbitalElements,
       propagatePosition: () => ({ longitude: 0, latitude: 0, altitude: 4e5 }),
     },
     labels: { _syncIssOverlay() {} },
@@ -77,6 +79,7 @@ function ingestionFor(catalogText, { source: sourceExtras = {} } = {}) {
     },
     tracking: {
       async _reconcileTrackedSubjectContext() {},
+      _reconcileTrackedMarks() {},
       _applyPendingTrackingRestore() {},
     },
     catalog: {},
@@ -326,4 +329,204 @@ test('a failed imaging-sensor pack is warned about, as the UCS pack is', async (
     'the failure is not swallowed',
   );
   assert.equal(state._catalog.get(40115).sensor, null, 'base zoom steps');
+});
+
+test('treats an already-active Satellite catalog mode as idempotent', () => {
+  const { satelliteCatalogModeChanged } = createControls({
+    state: {},
+    services: { layerState: {} },
+    parts: {},
+  });
+  assert.equal(satelliteCatalogModeChanged('dense', 'dense'), false);
+  assert.equal(satelliteCatalogModeChanged('core', 'core'), false);
+  assert.equal(satelliteCatalogModeChanged('core', 'dense'), true);
+  assert.equal(satelliteCatalogModeChanged('dense', 'core'), true);
+  assert.equal(satelliteCatalogModeChanged('core', undefined), false);
+});
+
+// The ISS's elements as CelesTrak OMM JSON, with name, catalog number and
+// designator swapped per satellite.
+function ommRecord(name, norad, objectId) {
+  return {
+    OBJECT_NAME: name,
+    OBJECT_ID: objectId,
+    EPOCH: '2024-01-01T12:00:00.000000',
+    MEAN_MOTION: 15.50377579,
+    ECCENTRICITY: 0.0006703,
+    INCLINATION: 51.6416,
+    RA_OF_ASC_NODE: 247.4627,
+    ARG_OF_PERICENTER: 130.536,
+    MEAN_ANOMALY: 325.0288,
+    EPHEMERIS_TYPE: 0,
+    CLASSIFICATION_TYPE: 'U',
+    NORAD_CAT_ID: norad,
+    ELEMENT_SET_NO: 999,
+    REV_AT_EPOCH: 43232,
+    BSTAR: 0.0003037,
+    MEAN_MOTION_DOT: 0.00016717,
+    MEAN_MOTION_DDOT: 0,
+  };
+}
+
+test('OMM element sets keep their own groups, launch year and COSPAR ID', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  // Names no pattern knows, no UCS record and no SATCAT: only the groups
+  // each object came in decide its class.
+  const imager = ommRecord('ZZ TESTSAT', 100001, '2026-233A');
+  const navsat = ommRecord('QQ TESTSAT', 50002, '2019-011B');
+  const { state, update } = ingestionFor((path) =>
+    JSON.stringify(
+      path === 'visual' || path === 'resource'
+        ? [imager]
+        : path === 'gps-ops'
+          ? [navsat]
+          : [],
+    ),
+  );
+  await update();
+  const first = state._catalog.get(100001);
+  assert.deepEqual(first.groups, ['visual', 'resource']);
+  assert.equal(first.satelliteClass, 'imaging');
+  assert.equal(first.launchYear, 2026);
+  assert.equal(first.cosparId, '2026-233A');
+  const second = state._catalog.get(50002);
+  assert.deepEqual(second.groups, ['gps-ops']);
+  assert.equal(second.satelliteClass, 'telecom');
+  assert.equal(second.launchYear, 2019);
+});
+
+test('the classified group is read without SATCAT and its satellites name their source', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const satcatPaths = [];
+  const { state, update } = ingestionFor(
+    (path) =>
+      path === 'classified'
+        ? [tleSet('USA 224', '37348'), tleSet('Jumpseat 3 Rk', '06792')].join(
+            '\n',
+          )
+        : path === 'visual'
+          ? // An object both carry: CelesTrak's elements and source win.
+            [tleSet('ZZ VISUAL', '50010'), tleSet('USA 224', '37348')].join(
+              '\n',
+            )
+          : '',
+    {
+      source: {
+        readSatcat: async (path) => {
+          satcatPaths.push(path);
+          return { ok: true, text: 'OBJECT_NAME,NORAD_CAT_ID\n' };
+        },
+      },
+    },
+  );
+  await update();
+  assert.ok(satcatPaths.length > 0);
+  assert.ok(!satcatPaths.includes('classified'), 'no SATCAT read for it');
+  assert.equal(state._satcatState, 'current', 'and no outage for it either');
+  assert.equal(state._catalog.get(37348).group, 'visual');
+  assert.equal(state._catalog.get(37348).source, undefined);
+  const stage = state._catalog.get(6792);
+  assert.equal(stage.group, 'classified');
+  assert.equal(stage.source, 'Amateur Optical Tracking (SeeSat-L)');
+  assert.equal(stage.satelliteClass, 'debris', 'its rocket body is debris');
+});
+
+test('a classified satellite is imaging, whatever its name', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const { state, update } = ingestionFor((path) =>
+    path === 'classified'
+      ? [tleSet('Mentor 4', '33490'), tleSet('USA 653 StarSh', '50011')].join(
+          '\n',
+        )
+      : path === 'stations'
+        ? tleSet('ZZ STATIONS', '50012')
+        : '',
+  );
+  await update();
+  for (const id of [33490, 50011]) {
+    assert.equal(state._catalog.get(id).satelliteClass, 'imaging');
+    assert.equal(
+      state._catalog.get(id).source,
+      'Amateur Optical Tracking (SeeSat-L)',
+    );
+  }
+});
+
+test('outage text names the source that failed, and the classified group alone is no catalog', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  let failing = new Set(['classified']);
+  const { state, update } = ingestionFor('', {
+    source: {
+      async readGroup(path) {
+        if (failing.has(path)) return { ok: false, status: 502, text: '' };
+        return {
+          ok: true,
+          text: tleSet(`ZZ ${path}`, path === 'classified' ? '37348' : '50020'),
+        };
+      },
+    },
+  });
+  await update();
+  assert.equal(
+    state._lastError,
+    'Amateur Optical Tracking (SeeSat-L) feed unavailable',
+  );
+  assert.ok(state._catalog.has(50020));
+  assert.equal(state._lastTrackingRefreshOutcome.status, 'partial');
+
+  failing = new Set(['classified', 'geo']);
+  await update();
+  assert.equal(state._lastError, '1 CelesTrak group unavailable');
+
+  failing = new Set([
+    'stations',
+    'visual',
+    'gps-ops',
+    'glo-ops',
+    'galileo',
+    'geo',
+    'resource',
+    'weather',
+    'planet',
+    'sar',
+    'science',
+  ]);
+  await update();
+  assert.equal(state._lastError, 'CelesTrak unreachable');
+  assert.ok(state._catalog.has(50020), 'the last catalog stays');
+  assert.ok(!state._catalog.has(37348));
+});
+
+test('outage text counts CelesTrak groups and never calls the observers CelesTrak', () => {
+  const amateur = {
+    path: 'classified',
+    source: 'Amateur Optical Tracking (SeeSat-L)',
+  };
+  assert.equal(groupOutageText([]), null);
+  assert.equal(
+    groupOutageText([amateur]),
+    'Amateur Optical Tracking (SeeSat-L) feed unavailable',
+  );
+  assert.equal(
+    groupOutageText([{ path: 'geo' }, { path: 'sar' }, amateur]),
+    '2 CelesTrak groups unavailable',
+  );
+});
+
+test('where a CelesTrak set wins, the classified group neither joins its groups nor classes it', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const { state, update } = ingestionFor((path) =>
+    path === 'geo' || path === 'classified' ? tleSet('ZZ COMSAT', '50030') : '',
+  );
+  await update();
+  const sat = state._catalog.get(50030);
+  assert.equal(sat.group, 'geo');
+  assert.deepEqual(sat.groups, ['geo']);
+  assert.equal(sat.satelliteClass, 'telecom', 'not imaging');
+  assert.equal(sat.source, undefined);
 });
