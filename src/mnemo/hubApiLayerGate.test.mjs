@@ -4,6 +4,7 @@ import test from 'node:test';
 import { CATALOG_SOURCE_CONTRACTS } from '../app/sourceComposition.js';
 import { LayerLifecycle } from '../data/lifecycle.js';
 import { LAYER_STATE_REGISTRY } from '../data/layerState.js';
+import { LOCAL_ONLY_LAYER_METADATA } from '../data/localOnlyLayers.js';
 import { PHRASES, phrase } from './bridgeModel.js';
 import {
   HUB_API_LAYER_IDS,
@@ -121,6 +122,8 @@ test('every listed id is a real catalog layer, so a typo cannot exempt one', () 
   const known = new Set([
     ...LAYER_STATE_REGISTRY.map((entry) => entry.id),
     ...Object.values(CATALOG_SOURCE_CONTRACTS).flatMap((c) => c.layers),
+    // Local-only layers (osm-places, local-adsb) left constructCatalog.js upstream.
+    ...LOCAL_ONLY_LAYER_METADATA.map((entry) => entry.id),
   ]);
   const catalogSource = readFileSync(
     new URL('../app/constructCatalog.js', import.meta.url),
